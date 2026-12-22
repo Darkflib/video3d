@@ -1,26 +1,58 @@
-# 3d video test
+# video3d
 
-Yes, video works well; GIFs need a workaround. WebGL itself only knows about textures, so in both cases you're uploading frames to the GPU and mapping them onto geometry.
+A spike exploring video (and animated GIFs) as WebGL textures with Three.js.
 
-## Video
+![video-scene.html playing clip.mp4 on a flat screen and a lit, rotating cube](images/screenshot.png)
 
-- texImage2D accepts an HTMLVideoElement directly, so you re-upload the current frame as it plays. Three.js wraps this as VideoTexture.
+## What's in the demo
 
-- Use requestVideoFrameCallback rather than uploading on every render tick, otherwise you push 30fps video 60 or more times a second.
+`video-scene.html` is a single self-contained page that plays `clip.mp4` on two surfaces:
 
-- Autoplay needs muted and playsInline, or a user gesture.
+- **Screen**: `MeshBasicMaterial`, so it ignores lighting and reads as a display.
+- **Rotating cube**: `MeshStandardMaterial`, so the video is shaded like a printed surface.
 
-- Cross-origin video needs CORS headers plus crossOrigin = "anonymous", or the upload throws a security error.
+Both share one `VideoTexture`, so each frame is uploaded once. The page also has orbit controls and Play/Pause, Mute, and Choose video buttons.
 
-- Transparency is awkward: VP9/AV1 alpha in WebM isn't reliable in Safari. The portable trick is to pack colour and alpha side by side in one ordinary video and recombine them in the shader.
+Three.js is pinned to `0.170.0` and loaded from jsDelivr via an import map, so you need to be online unless you vendor it.
 
-## GIFs
+## Quick start
 
-- Passing an animated GIF <img> to texImage2D gives you a static image, normally the first frame.
+Put `clip.mp4` next to `video-scene.html` and serve the folder over HTTP:
 
-- To animate it, decode the frames yourself with ImageDecoder (WebCodecs) or a library such as gifuct-js, draw them to a canvas, and use that as the texture.
+```bash
+npx serve .
+```
 
-- It's usually better to convert to MP4/WebM, which is far smaller and hardware-decoded. For short loops or sprites, use a sprite sheet and shift the UVs, which costs one upload and then almost nothing per frame.
+Then open `/video-scene.html` at the address it prints.
+
+## Troubleshooting
+
+- **Opened by double-clicking (`file://`)**: `clip.mp4` won't load because the browser treats it as cross-origin. The **Choose video** button still works, and the file stays on your machine.
+- **Why not `python -m http.server`?** It ignores Range requests, which Safari needs for video and Chrome needs for reliable seeking.
+- **Colour bars and an error message**: the clip didn't load. The usual cause is the codec, because HEVC support is patchy. Convert it to H.264:
+
+  ```bash
+  ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart clip.mp4
+  ```
+
+## Tested on
+
+- Desktop Chrome: playback, pausing, and swapping videos all work.
+- Safari and mobile: not yet tested.
+
+## Notes
+
+WebGL only knows about textures, so both video and GIFs come down to uploading frames to the GPU and mapping them onto geometry. Video works well, but GIFs need a workaround.
+
+### Video
+
+- `texImage2D` accepts an `HTMLVideoElement` directly, so you re-upload the current frame as it plays. Three.js wraps this as `VideoTexture`.
+- Use `requestVideoFrameCallback` rather than uploading on every render tick, or you'll push 30 fps video 60 or more times a second.
+- Autoplay needs `muted` and `playsInline`, or a user gesture.
+- Cross-origin video needs CORS headers plus `crossOrigin = "anonymous"`, or the upload throws a security error.
+- Transparency is awkward because VP9/AV1 alpha in WebM isn't reliable in Safari. The portable trick is to pack colour and alpha side by side in one ordinary video and recombine them in the shader.
+
+Minimal setup:
 
 ```javascript
 const video = Object.assign(document.createElement("video"), {
@@ -38,31 +70,14 @@ const screen = new THREE.Mesh(
 scene.add(screen);
 ```
 
-The practical limit is usually simultaneous decodes, not WebGL. A few 1080p streams are normally fine on desktop, but phones run out sooner, so pause anything off-screen. For a wall of screens, pack them all into one video and give each mesh its own UV region.
+### Animated GIFs
 
-If you just need a flat, interactive video or iframe positioned in 3D, `CSS3DRenderer` overlays real DOM elements, though you lose proper depth occlusion and lighting.
-I'll write it as a single self-contained file and check that it runs.
+- Passing an animated GIF `<img>` to `texImage2D` gives you a static image, normally the first frame.
+- To animate it, decode the frames yourself with `ImageDecoder` (WebCodecs) or a library such as gifuct-js, draw them to a canvas, and use that canvas as the texture.
+- It's usually better to convert to MP4/WebM, which is far smaller and hardware-decoded. For short loops or sprites, use a sprite sheet and shift the UVs, which costs one upload and then almost nothing per frame.
 
-`video-scene.html` plays `clip.mp4` on a screen and on a rotating lit cube, with orbit controls and play, mute, and file-picker buttons. I ran it in desktop Chrome with a test clip, and playback, pausing, and swapping videos all worked. I haven't tried it in Safari or on a phone.
+### Performance and alternatives
 
-Put it next to `clip.mp4` and serve the folder over HTTP:
-
-```bash
-npx serve .
-```
-
-Then open /video-scene.html at the address it prints.
-
-- Opening it by double-click: `clip.mp4` won't load over `file://`, because the browser treats it as cross-origin. The "Choose video" button should still work there, and the file stays on your machine.
-
-- Why not `python -m http.server`: it ignores Range requests, which Safari needs for video and Chrome needs for reliable seeking.
-
-- If the clip won't load: you'll see colour bars and a message. The usual cause is the codec, as HEVC support is patchy. This converts it to H.264:
-
-```bash
-ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart clip.mp4
-```
-
-The two surfaces show the main material choice. The screen uses MeshBasicMaterial, so it ignores lighting and looks like a display. The cube uses MeshStandardMaterial, so the video is shaded like a printed surface. Both share one texture, so each frame is uploaded only once.
-
-Three.js is pinned to 0.170.0 and loads from jsDelivr, so you'll need to be online unless you vendor it.
+- The practical limit is usually how many videos can decode at once, not WebGL. A few 1080p streams are normally fine on desktop, but phones run out sooner, so pause anything off-screen.
+- For a wall of screens, pack them all into one video and give each mesh its own UV region.
+- If you only need a flat, interactive video or iframe positioned in 3D, `CSS3DRenderer` overlays real DOM elements, but you lose proper depth occlusion and lighting.
