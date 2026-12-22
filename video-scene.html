@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGL video texture starter</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; left: 12px; right: 12px; bottom: 12px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    font: 15px/1.4 system-ui, sans-serif; color: #e8eaf0;
+  }
+  #ui button, #ui label {
+    font: inherit; color: inherit; background: #232836; cursor: pointer;
+    border: 1px solid #465069; border-radius: 6px; padding: 9px 14px;
+  }
+  #ui button:focus-visible, #ui label:focus-within { outline: 2px solid #8ab4ff; }
+  #file { position: absolute; opacity: 0; width: 1px; height: 1px; }
+</style>
+<!-- Version is pinned: three.js makes breaking changes between releases -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="ui">
+  <button id="play" type="button">Play</button>
+  <button id="mute" type="button">Unmute</button>
+  <label>Choose video<input id="file" type="file" accept="video/*"></label>
+  <span id="status" role="status">Loading…</span>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// ---- Config ---------------------------------------------------------------
+const VIDEO_SRC = "clip.mp4";
+const SCREEN_HEIGHT = 2.25;  // world units; width follows the video's aspect
+const MAX_PIXEL_RATIO = 2;   // caps GPU cost on high-density phone screens
+
+const playBtn = document.getElementById("play");
+const muteBtn = document.getElementById("mute");
+const fileInput = document.getElementById("file");
+const statusEl = document.getElementById("status");
+const setStatus = (msg) => { statusEl.textContent = msg; };
+
+// ---- Renderer, scene, camera ----------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d12);
+
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.5, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2 - 0.02;  // stay above the floor
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x223044, 1.5));
+const key = new THREE.DirectionalLight(0xffffff, 2);
+key.position.set(3, 5, 4);
+scene.add(key);
+
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(30, 30),
+  new THREE.MeshStandardMaterial({ color: 0x1a1f2b, roughness: 0.9 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+// ---- Surfaces showing the video -------------------------------------------
+// MeshBasicMaterial ignores lighting, so the picture behaves like a lit screen.
+const screenMat = new THREE.MeshBasicMaterial({
+  toneMapped: false, side: THREE.DoubleSide,
+});
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), screenMat);
+screen.position.y = 1.6;
+scene.add(screen);
+
+// MeshStandardMaterial responds to lights: the video as a printed surface.
+const cubeMat = new THREE.MeshStandardMaterial({ roughness: 0.6 });
+const cube = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.7), cubeMat);
+cube.position.set(0, 0.6, 1.6);
+scene.add(cube);
+
+function setAspect(aspect) {
+  screen.scale.set(SCREEN_HEIGHT * aspect, SCREEN_HEIGHT, 1);
+}
+
+// Both materials share one texture, so each frame is uploaded only once.
+function setTexture(texture) {
+  const old = screenMat.map;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  for (const mat of [screenMat, cubeMat]) {
+    mat.map = texture;
+    mat.needsUpdate = true;
+  }
+  if (old) old.dispose();
+}
+
+// Shown until a video is ready, or if it can't be loaded.
+function makePlaceholder() {
+  const c = document.createElement("canvas");
+  c.width = 640; c.height = 360;
+  const g = c.getContext("2d");
+  ["#c9c9c9", "#c5c51c", "#1cc5c5", "#1cc51c", "#c51cc5", "#c51c1c", "#1c1cc5"]
+    .forEach((colour, i) => {
+      g.fillStyle = colour;
+      g.fillRect(Math.floor(i * 640 / 7), 0, 93, 360);
+    });
+  return new THREE.CanvasTexture(c);
+}
+setAspect(16 / 9);
+setTexture(makePlaceholder());
+
+// ---- Video ----------------------------------------------------------------
+const video = document.createElement("video");
+video.crossOrigin = "anonymous";  // must be set before src
+video.loop = true;
+video.muted = true;               // required for autoplay
+video.playsInline = true;         // stops iOS going full screen
+video.preload = "auto";
+
+let objectUrl = null;
+let wantPlaying = true;  // the user's intent, separate from tab visibility
+
+async function play() {
+  wantPlaying = true;
+  try {
+    await video.play();
+  } catch (err) {
+    if (err.name === "NotAllowedError") {
+      setStatus("Autoplay blocked: press Play");
+    } else if (err.name !== "AbortError" && !video.error) {
+      console.error("Playback failed:", err);
+      setStatus(`Playback failed: ${err.message}`);
+    }
+  }
+}
+
+function loadVideo(src) {
+  setStatus("Loading…");
+  video.src = src;
+  play();
+}
+
+video.addEventListener("loadeddata", () => {
+  if (!video.videoWidth) {
+    setStatus("No video track the browser can decode");
+    return;
+  }
+  setAspect(video.videoWidth / video.videoHeight);
+  // New texture per source, as GPU storage is allocated at a fixed size.
+  // VideoTexture uses requestVideoFrameCallback itself where available.
+  setTexture(new THREE.VideoTexture(video));
+  setStatus(`${video.videoWidth}×${video.videoHeight}`);
+});
+
+video.addEventListener("error", () => {
+  console.error("Video error:", video.error);
+  setAspect(16 / 9);
+  setTexture(makePlaceholder());
+  setStatus(location.protocol === "file:"
+    ? "Can't load the clip from file://. Use a local server, or choose a video."
+    : "Couldn't load the video: check its path and codec, or choose another.");
+});
+
+video.addEventListener("play", () => { playBtn.textContent = "Pause"; });
+video.addEventListener("pause", () => { playBtn.textContent = "Play"; });
+
+// ---- Controls -------------------------------------------------------------
+playBtn.addEventListener("click", () => {
+  if (video.paused) {
+    play();
+  } else {
+    wantPlaying = false;
+    video.pause();
+  }
+});
+
+muteBtn.addEventListener("click", () => {
+  video.muted = !video.muted;
+  muteBtn.textContent = video.muted ? "Unmute" : "Mute";
+});
+
+fileInput.addEventListener("change", () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  const previous = objectUrl;
+  objectUrl = URL.createObjectURL(file);  // stays local, nothing is uploaded
+  loadVideo(objectUrl);
+  if (previous) URL.revokeObjectURL(previous);
+  fileInput.value = "";  // lets the same file be chosen again
+});
+
+// Don't spend battery decoding in a hidden tab.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) video.pause();
+  else if (wantPlaying) play();
+});
+
+// ---- Resize and render loop -----------------------------------------------
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener("resize", resize);
+resize();
+// Start further back on portrait screens so the whole picture fits.
+camera.position.set(1.2, 2, camera.aspect < 1 ? 5.5 / camera.aspect : 5.5);
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);  // no jump after a hidden tab
+  cube.rotation.y += dt * 0.5;
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+loadVideo(VIDEO_SRC);
+</script>
+</body>
+</html>
